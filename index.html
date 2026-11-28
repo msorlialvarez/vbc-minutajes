@@ -315,7 +315,7 @@ input,select{width:100%;min-height:38px;border:1px solid #ccd2d8;border-radius:8
   <div class="actions"><button type="button" class="btn dark" id="plantillaHome">← Volver al inicio</button></div>
  </div>
  <div class="box">
-  <div class="head"><h2>JUGADORAS DE LA PLANTILLA</h2><div class="headactions"><span class="savestat" id="squadStatus"></span><button type="button" class="btn primary" id="plantillaAddPlayer">+ AÑADIR JUGADORA</button><button type="button" class="btn" id="plantillaSave" style="background:#4da66d;color:#fff">💾 GUARDAR</button></div></div>
+  <div class="head"><h2>JUGADORAS DE LA PLANTILLA <small style="opacity:.6;font-weight:600;font-size:10px">v28-nov</small></h2><div class="headactions"><span class="savestat" id="squadStatus"></span><button type="button" class="btn primary" id="plantillaAddPlayer">+ AÑADIR JUGADORA</button><button type="button" class="btn" id="plantillaSave" style="background:#4da66d;color:#fff">💾 GUARDAR</button></div></div>
   <div class="plist" id="plantillaRoster"></div>
  </div>
  <div class="tip"><strong>Nota:</strong> la plantilla y la convocatoria están vinculadas. Toda jugadora de la plantilla aparece siempre en la convocatoria de cualquier partido (nuevo o ya creado), con 0' y convocada por defecto. Si quitas a alguien de la plantilla, sus datos ya jugados en partidos anteriores se mantienen (no se borran), simplemente dejará de añadirse como novedad.</div>
@@ -481,11 +481,12 @@ function pushSquad(){
  return Promise.resolve(sb.from('squad').upsert({id:'main',data:SQUAD,updated_at:new Date().toISOString()})).then(({error})=>{
   lastSquadPushAt=Date.now();
   if(error){toast('No se ha podido guardar la plantilla en el servidor: '+error.message);setSquadStatus('err','⚠ Sin guardar en el servidor');return false}
-  setSquadStatus('ok','✓ Guardado '+hhmm());return true
+  squadDirty=false;setSquadStatus('ok','✓ Guardado '+hhmm());return true
  }).catch(e=>{toast('No se ha podido guardar la plantilla: '+(e&&e.message||'sin conexión'));setSquadStatus('err','⚠ Sin guardar en el servidor');return false})
 }
 function saveSquad(){
  lastSquadPushAt=Date.now();
+ squadDirty=true;
  cacheLocally();
  setSquadStatus('dirty','● Cambios sin guardar');
  clearTimeout(window._squadPushTimer);
@@ -500,6 +501,7 @@ function saveSquadNow(){
 let SQUAD=blankSquad();
 let MATCHES=[];
 let lastSquadPushAt=0;
+let squadDirty=false;
 let lastMatchPushAt={};
 
 function migrateOld(){
@@ -1581,7 +1583,11 @@ function renderHistory(){
  $('historyGroupBtns').querySelectorAll('.groupbtn').forEach(b=>b.classList.toggle('active',b.dataset.group===historyGroup));
  const host=$('historyList');host.innerHTML='';
  if(!MATCHES.length){host.innerHTML='<div class="meta">Todavía no hay partidos guardados. Pulsa «+ Nuevo partido» para crear el primero.</div>';return}
- const sorted=[...MATCHES].sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));
+ const sorted=[...MATCHES].sort((a,b)=>{
+  const fa=a.fecha||'',fb=b.fecha||'';
+  if(fa!==fb){if(!fa)return 1;if(!fb)return -1;return fa<fb?1:-1}
+  return (b.updatedAt||0)-(a.updatedAt||0)
+ });
  if(historyGroup==='fecha'){renderHistoryCards(host,sorted);return}
  const groups=new Map();
  sorted.forEach(m=>{
@@ -1745,11 +1751,14 @@ function updateOfflineBanner(){
 }
 async function resyncPending(){
  try{
-  if(SQUAD.roster&&SQUAD.roster.length)await sb.from('squad').upsert({id:'main',data:SQUAD,updated_at:new Date().toISOString()});
+  if(squadDirty&&SQUAD.roster&&SQUAD.roster.length)await pushSquad();
   if(s&&s.currentMatchId)save();
   toast('Conexión recuperada: datos sincronizados.')
  }catch(err){}
 }
+function flushSquad(){if(squadDirty){clearTimeout(window._squadPushTimer);commitPlantillaInputs();cacheLocally();pushSquad()}}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushSquad()});
+window.addEventListener('pagehide',flushSquad);
 window.addEventListener('offline',updateOfflineBanner);
 window.addEventListener('online',()=>{updateOfflineBanner();resyncPending()});
 updateOfflineBanner();
