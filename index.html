@@ -315,7 +315,7 @@ input,select{width:100%;min-height:38px;border:1px solid #ccd2d8;border-radius:8
   <div class="actions"><button type="button" class="btn dark" id="plantillaHome">← Volver al inicio</button></div>
  </div>
  <div class="box">
-  <div class="head"><h2>JUGADORAS DE LA PLANTILLA <small style="opacity:.6;font-weight:600;font-size:10px">v28-nov</small></h2><div class="headactions"><span class="savestat" id="squadStatus"></span><button type="button" class="btn primary" id="plantillaAddPlayer">+ AÑADIR JUGADORA</button><button type="button" class="btn" id="plantillaSave" style="background:#4da66d;color:#fff">💾 GUARDAR</button></div></div>
+  <div class="head"><h2>JUGADORAS DE LA PLANTILLA <small style="opacity:.6;font-weight:600;font-size:10px">v9-dic</small></h2><div class="headactions"><span class="savestat" id="squadStatus"></span><button type="button" class="btn primary" id="plantillaAddPlayer">+ AÑADIR JUGADORA</button><button type="button" class="btn" id="plantillaSave" style="background:#4da66d;color:#fff">💾 GUARDAR</button></div></div>
   <div class="plist" id="plantillaRoster"></div>
  </div>
  <div class="tip"><strong>Nota:</strong> la plantilla y la convocatoria están vinculadas. Toda jugadora de la plantilla aparece siempre en la convocatoria de cualquier partido (nuevo o ya creado), con 0' y convocada por defecto. Si quitas a alguien de la plantilla, sus datos ya jugados en partidos anteriores se mantienen (no se borran), simplemente dejará de añadirse como novedad.</div>
@@ -475,14 +475,38 @@ function loadLocalMatchesCache(){try{const x=JSON.parse(localStorage.getItem(MAT
 function cacheLocally(){try{localStorage.setItem(SQUAD_KEY,JSON.stringify(SQUAD));localStorage.setItem(MATCHES_KEY,JSON.stringify(MATCHES))}catch(e){}}
 function setSquadStatus(state,msg){const el=$('squadStatus');if(!el)return;el.className='savestat '+state;el.textContent=msg}
 function hhmm(){const d=new Date();return String(d.getHours()).padStart(2,'0')+':'+String(d.getMinutes()).padStart(2,'0')}
-function pushSquad(){
+function sameInstant(a,b){return !!a&&!!b&&new Date(a).getTime()===new Date(b).getTime()}
+function applyServerSquad(row){
+ SQUAD=row.data;squadVersion=row.updated_at;squadDirty=false;cacheLocally();
+ if($('plantilla')&&$('plantilla').style.display!=='none')renderPlantilla();
+ if(s&&!isTypingIn('planner'))render();
+}
+async function refreshSquadIfClean(){
+ if(squadDirty||!squadVersion)return;
+ try{
+  const {data:row,error}=await sb.from('squad').select('data,updated_at').eq('id','main').maybeSingle();
+  if(error||!row||!row.data||!row.data.roster)return;
+  if(!sameInstant(row.updated_at,squadVersion)&&!squadDirty){applyServerSquad(row);setSquadStatus('ok','✓ Actualizada desde el servidor '+hhmm())}
+ }catch(e){}
+}
+async function pushSquad(){
  lastSquadPushAt=Date.now();
  setSquadStatus('pending','Guardando…');
- return Promise.resolve(sb.from('squad').upsert({id:'main',data:SQUAD,updated_at:new Date().toISOString()})).then(({error})=>{
+ try{
+  // ¿Ha cambiado la plantilla en el servidor desde que la cargué (otra pestaña, otro dispositivo)?
+  if(squadVersion){
+   const {data:cur,error:e0}=await sb.from('squad').select('data,updated_at').eq('id','main').maybeSingle();
+   if(!e0&&cur&&cur.data&&!sameInstant(cur.updated_at,squadVersion)){
+    const overwrite=window.confirm('La plantilla se ha modificado desde otra pestaña o dispositivo.\n\nAceptar = guardar lo que ves aquí (sobrescribe la del servidor).\nCancelar = descartar lo de aquí y cargar la del servidor.');
+    if(!overwrite){applyServerSquad(cur);setSquadStatus('ok','✓ Cargada la del servidor '+hhmm());toast('Se ha cargado la plantilla del servidor.');return false}
+   }
+  }
+  const now=new Date().toISOString();
+  const {error}=await sb.from('squad').upsert({id:'main',data:SQUAD,updated_at:now});
   lastSquadPushAt=Date.now();
   if(error){toast('No se ha podido guardar la plantilla en el servidor: '+error.message);setSquadStatus('err','⚠ Sin guardar en el servidor');return false}
-  squadDirty=false;setSquadStatus('ok','✓ Guardado '+hhmm());return true
- }).catch(e=>{toast('No se ha podido guardar la plantilla: '+(e&&e.message||'sin conexión'));setSquadStatus('err','⚠ Sin guardar en el servidor');return false})
+  squadVersion=now;squadDirty=false;setSquadStatus('ok','✓ Guardado '+hhmm());return true
+ }catch(e){toast('No se ha podido guardar la plantilla: '+(e&&e.message||'sin conexión'));setSquadStatus('err','⚠ Sin guardar en el servidor');return false}
 }
 function saveSquad(){
  lastSquadPushAt=Date.now();
@@ -502,6 +526,7 @@ let SQUAD=blankSquad();
 let MATCHES=[];
 let lastSquadPushAt=0;
 let squadDirty=false;
+let squadVersion=null;
 let lastMatchPushAt={};
 
 function migrateOld(){
@@ -521,9 +546,11 @@ let s=null;
 let realtimeReady=false;
 
 async function loadRemoteData(){
- const {data:sq,error:e1}=await sb.from('squad').select('data').eq('id','main').maybeSingle();
+ const {data:sq,error:e1}=await sb.from('squad').select('data,updated_at').eq('id','main').maybeSingle();
  if(e1)throw e1;
  SQUAD=(sq&&sq.data&&sq.data.roster)?sq.data:blankSquad();
+ squadVersion=(sq&&sq.data&&sq.data.roster)?sq.updated_at:null;
+ squadDirty=false;
  const {data:ms,error:e2}=await sb.from('matches').select('data').order('updated_at',{ascending:false});
  if(e2)throw e2;
  MATCHES=(ms||[]).map(r=>r.data);
@@ -553,6 +580,8 @@ function subscribeRealtime(){
  sb.channel('squad-changes').on('postgres_changes',{event:'*',schema:'public',table:'squad'},payload=>{
   if(!payload.new||!payload.new.data)return;
   if(Date.now()-lastSquadPushAt<ECHO_COOLDOWN)return;
+  if(squadDirty)return;
+  squadVersion=payload.new.updated_at||squadVersion;
   SQUAD=payload.new.data;cacheLocally();
   if($('plantilla').style.display!=='none'&&!isTypingIn('plantillaRoster'))renderPlantilla();
   if(s&&!isTypingIn('planner'))render();
@@ -1757,10 +1786,11 @@ async function resyncPending(){
  }catch(err){}
 }
 function flushSquad(){if(squadDirty){clearTimeout(window._squadPushTimer);commitPlantillaInputs();cacheLocally();pushSquad()}}
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushSquad()});
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='hidden')flushSquad();else refreshSquadIfClean()});
+window.addEventListener('focus',refreshSquadIfClean);
 window.addEventListener('pagehide',flushSquad);
 window.addEventListener('offline',updateOfflineBanner);
-window.addEventListener('online',()=>{updateOfflineBanner();resyncPending()});
+window.addEventListener('online',()=>{updateOfflineBanner();resyncPending().then(refreshSquadIfClean)});
 updateOfflineBanner();
 if('serviceWorker' in navigator){
  window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{})})
